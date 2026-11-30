@@ -1,0 +1,121 @@
+# Workflow de release multi-loja. Copie para .github/workflows/release.yml e ajuste.
+# Padrao de seguranca: CI envia sozinho para FAIXA DE TESTE; producao exige aprovacao humana
+# (GitHub Environment "production" com required reviewers).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      stores:
+        description: "play,appstore,msstore,macappstore,flathub"
+        default: "play,appstore"
+
+jobs:
+  preflight:
+    name: Pre-voo de conformidade (bloqueante)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .claude/skills/store-release/scripts/preflight.py --target ${{ github.event.inputs.stores || 'play,appstore' }} --report
+      # exit code 1 em qualquer BLOQUEIO -> o job falha e nada e enviado
+
+  test:
+    needs: preflight
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: npm }
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run lint --if-present
+      - run: npm test --if-present
+
+  android:
+    needs: test
+    if: contains(github.event.inputs.stores || 'play', 'play')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: npm }
+      - run: npm ci && npm run build && npx cap sync android
+      - name: Restaurar keystore
+        run: echo "${{ secrets.ANDROID_KEYSTORE_B64 }}" | base64 -d > android/app/upload.jks
+      - name: Build AAB assinado
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: cd android && ./gradlew bundleRelease
+      - name: Enviar para faixa INTERNA (nao producao)
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.seudominio.app
+          releaseFiles: android/app/build/outputs/bundle/release/app-release.aab
+          track: internal
+          status: completed
+      - uses: actions/upload-artifact@v4
+        with: { name: aab, path: android/app/build/outputs/bundle/release/*.aab }
+      - run: rm -f android/app/upload.jks
+        if: always()
+
+  ios:
+    needs: test
+    if: contains(github.event.inputs.stores || 'appstore', 'appstore')
+    runs-on: macos-15   # usar runner com Xcode >= 26 (exigencia desde 2026-04-28)
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild -version   # confirmar Xcode >= 26 antes de gastar o build
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: npm }
+      - run: npm ci && npm run build && npx cap sync ios
+      - name: Chave da App Store Connect
+        run: |
+          mkdir -p ~/private_keys
+          echo "${{ secrets.ASC_PRIVATE_KEY_B64 }}" | base64 -d > ~/private_keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8
+      - uses: ruby/setup-ruby@v1
+        with: { ruby-version: "3.3", bundler-cache: true }
+      - name: Build + TestFlight (nao submete para revisao)
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+        run: bundle exec fastlane beta
+      - run: rm -rf ~/private_keys
+        if: always()
+
+  windows:
+    needs: test
+    if: contains(github.event.inputs.stores, 'msstore')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: npm }
+      - run: npm ci && npx electron-builder --win appx --publish never
+      - run: dotnet tool install -g MSStore.CLI
+      - name: Rascunho na Microsoft Store (sem commit)
+        run: |
+          msstore reconfigure --tenantId ${{ secrets.MSSTORE_TENANT_ID }} --clientId ${{ secrets.MSSTORE_CLIENT_ID }} --clientSecret ${{ secrets.MSSTORE_CLIENT_SECRET }} --sellerId ${{ secrets.MSSTORE_SELLER_ID }}
+          msstore publish dist/*.appx --appId ${{ secrets.MSSTORE_APP_ID }} --noCommit
+
+  promote:
+    name: Promover para PRODUCAO (requer aprovacao humana)
+    needs: [android, ios]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    environment: production   # configure required reviewers neste Environment
+    steps:
+      - uses: actions/checkout@v4
+      - name: Promover faixa interna -> producao com rollout parcial
+        run: |
+          echo "Promocao manual. Comandos de referencia:"
+          echo "  fastlane supply --track production --rollout 0.2"
+          echo "  fastlane deliver --submit_for_review"
+
