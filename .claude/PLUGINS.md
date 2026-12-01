@@ -61,9 +61,10 @@ Em `bug`, só o veredito `verified` confirma correção. Em `assess`, a decisão
 
 **Atenção:** Spec Kit e as skills do mattpocock resolvem o mesmo problema por caminhos opostos — o Spec Kit assume o processo inteiro; as do mattpocock são peças pequenas que você compõe. Adotar os dois ao mesmo tempo no mesmo projeto gera comandos concorrentes. Escolha um por projeto.
 
+> `soumatheusgomes/vibe-coding-toolkit` virou a skill `vibe-coding-toolkit` em `.claude/skills/`. Ela não copia os prompts do toolkit: roteia o caso de uso e busca o arquivo atual em `main`.
+
 ## Avaliados e não adotados
 
 | Repositório | Motivo |
 |---|---|
-| `soumatheusgomes/vibe-coding-toolkit` | Documentação, prompts e templates para preparar máquina e projetos. Não é skill nem plugin: é um repositório que você clona e cujos prompts manda o agente ler. Útil ao iniciar projeto novo, não como dependência permanente deste repo. |
 | `JiaFeiMiao-K-Cat/DiscImageStudio` | App de desktop em C# que grava imagem visível na superfície de DVD/CD. Não tem CLI nem API para um agente operar. |
